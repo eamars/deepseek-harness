@@ -32,7 +32,7 @@ import type { ChatSnapshot } from './contract/snapshot.ts'
 import { EMPTY_CHAT_SNAPSHOT } from './contract/snapshot.ts'
 import { ApprovalCommand } from './chat/ApprovalCommand.tsx'
 import { sessionExecutionHost, sessionFilePath } from './file-path.ts'
-import { ChatView } from './chat/ChatView.tsx'
+import { ChatContent, ChatEntry } from './chat/ChatContent.tsx'
 import { ChatFlow } from './chat/ChatFlow.tsx'
 import { registerChatNodeRenderers } from './chat/register-node-renderers.ts'
 import { UserContent } from './chat/UserContent.tsx'
@@ -252,79 +252,78 @@ export function apply(ctx: Context): void {
     },
   }, ChatFlow))
 
-  ctx.slots.inject('conversation.view', () => {
-    const disposeView = ctx.slots.register({
-      name: 'conversation.view',
-      id: 'chat',
-      order: 0,
-      label: () => t('view.chat'),
-      locale: NS,
-      children: {
-        'conversation.chat.flow': { kind: 'single', scope: 'session', inject: CHAT_FLOW_INJECT },
-        'conversation.chat.text-interaction': { kind: 'keyed', scope: 'session' },
-        'conversation.chat.markdown.fence': { kind: 'hoc', scope: 'session' },
-        'conversation.chat.aside': { kind: 'single', scope: 'session' },
-      },
-      store: chatStore,
-      inject: (sessionId: SessionId): ChatViewInjected => {
-        const binding = ctx.sessions.binding(sessionId)
-        if (binding === undefined) throw new Error(`ui-chat: unknown session "${sessionId}"`)
-        const session = binding.session
-        const chat = chatSource(binding)
-        return {
-          ...nodeSources(binding),
-          fileDrag: ctx.fileDrag.actions,
-          hooks: { presentation, interactionIds: ctx.uiConversation.interactions },
-          dispatchInteraction: gesture => ctx.uiConversation.interactions.dispatch(sessionId, gesture),
-          // Resolve relative paths against the Session directory at click time. The absolute address
-          // keeps the tab stable after directory changes. Pass line numbers separately so navigation
-          // reuses the tab.
-          openFile: async (path, options) => {
-            const host = sessionExecutionHost(ctx, sessionId)
-            const directory = host?.cwd ?? session.workingDirectory()
-            const url = fileAddressFor(sessionId, directory, path, host?.id)
-            if (options?.line === undefined) ctx.sidebarRight.openResource(url)
-            else ctx.sidebarRight.openResource(url, { params: { line: options.line } })
-            await Promise.resolve()
+  ctx.effect(() => ctx.slots.registerFactory({
+    name: 'conversation.chat.content',
+    scope: 'session',
+    locale: NS,
+    children: {
+      'conversation.chat.flow': { kind: 'single', scope: 'session', inject: CHAT_FLOW_INJECT },
+      'conversation.chat.text-interaction': { kind: 'keyed', scope: 'session' },
+      'conversation.chat.markdown.fence': { kind: 'hoc', scope: 'session' },
+      'conversation.chat.aside': { kind: 'single', scope: 'session' },
+    },
+    store: chatStore,
+    inject: (sessionId: SessionId): ChatViewInjected => {
+      const binding = ctx.sessions.binding(sessionId)
+      if (binding === undefined) throw new Error(`ui-chat: unknown session "${sessionId}"`)
+      const session = binding.session
+      const chat = chatSource(binding)
+      return {
+        ...nodeSources(binding),
+        fileDrag: ctx.fileDrag.actions,
+        hooks: { presentation, interactionIds: ctx.uiConversation.interactions },
+        dispatchInteraction: gesture => ctx.uiConversation.interactions.dispatch(sessionId, gesture),
+        // Resolve relative paths against the Session directory at click time. The absolute address
+        // keeps the tab stable after directory changes. Pass line numbers separately so navigation
+        // reuses the tab.
+        openFile: async (path, options) => {
+          const host = sessionExecutionHost(ctx, sessionId)
+          const directory = host?.cwd ?? session.workingDirectory()
+          const url = fileAddressFor(sessionId, directory, path, host?.id)
+          if (options?.line === undefined) ctx.sidebarRight.openResource(url)
+          else ctx.sidebarRight.openResource(url, { params: { line: options.line } })
+          await Promise.resolve()
+        },
+        resolveFilePath: sessionFilePath(ctx, sessionId),
+        openExternalLink: (url) => {
+          if (linkOpening.getSnapshot() === 'sidebar' && ctx.get('sidebarRightTabs')?.get('browser') !== undefined) {
+            ctx.sidebarRight.openTab('browser', { params: { url } })
+          } else {
+            window.open(url, '_blank', 'noopener,noreferrer')
+          }
+        },
+        loadOlder: () => { void session.loadOlder({ deferConsumption: true }) },
+        consumeOlder: () => session.consumeOlder(),
+        loadThrough: seq => session.loadThrough(seq),
+        loadImage: Object.assign(
+          (attachment: ImageAttachmentRef) => ctx.uiConversation.imageUrl(sessionId, attachment),
+          { peek: (attachment: ImageAttachmentRef) => ctx.uiConversation.peekImageUrl(sessionId, attachment) },
+        ),
+        chatScroll: {
+          save: (position) => {
+            if (position === null) chatScrollPositions.delete(sessionId)
+            else chatScrollPositions.set(sessionId, position)
           },
-          resolveFilePath: sessionFilePath(ctx, sessionId),
-          openExternalLink: (url) => {
-            if (linkOpening.getSnapshot() === 'sidebar' && ctx.get('sidebarRightTabs')?.get('browser') !== undefined) {
-              ctx.sidebarRight.openTab('browser', { params: { url } })
-            } else {
-              window.open(url, '_blank', 'noopener,noreferrer')
-            }
-          },
-          loadOlder: () => { void session.loadOlder({ deferConsumption: true }) },
-          consumeOlder: () => session.consumeOlder(),
-          loadThrough: seq => session.loadThrough(seq),
-          loadImage: Object.assign(
-            (attachment: ImageAttachmentRef) => ctx.uiConversation.imageUrl(sessionId, attachment),
-            { peek: (attachment: ImageAttachmentRef) => ctx.uiConversation.peekImageUrl(sessionId, attachment) },
-          ),
-          chatScroll: {
-            save: (position) => {
-              if (position === null) chatScrollPositions.delete(sessionId)
-              else chatScrollPositions.set(sessionId, position)
-            },
-            read: () => chatScrollPositions.get(sessionId) ?? null,
-          },
-          forkAt: (seq) => {
-            const turn = [...chat.getSnapshot().timeline.turns.values()].find(turn => turn.end?.seq === seq)
-            const messageId = turn?.data.get('turn-tail')?.closing?.finalNode.messageId
-            ctx.uiWorkspace.forkSession(sessionId, (childId) => {
-              ctx.get('productAnalytics')?.track('branch_session_click', { session_id: childId, parent_session_id: sessionId, ...messageId === undefined ? {} : { parent_message_id: messageId }, click_position: 'footer' })
-            }, { atSeq: seq })
-              .then((childId) => { ctx.uiWorkspace.openSession(childId) })
-              .catch(() => {
-                // Fork or child-title failure leaves the source view unchanged.
-              })
-          },
-        }
-      },
-    }, ChatView)
-    return disposeView
-  })
+          read: () => chatScrollPositions.get(sessionId) ?? null,
+        },
+        forkAt: (seq) => {
+          const turn = [...chat.getSnapshot().timeline.turns.values()].find(turn => turn.end?.seq === seq)
+          const messageId = turn?.data.get('turn-tail')?.closing?.finalNode.messageId
+          ctx.uiWorkspace.forkSession(sessionId, (childId) => {
+            ctx.get('productAnalytics')?.track('branch_session_click', { session_id: childId, parent_session_id: sessionId, ...messageId === undefined ? {} : { parent_message_id: messageId }, click_position: 'footer' })
+          }, { atSeq: seq })
+            .then((childId) => { ctx.uiWorkspace.openSession(childId) })
+            .catch(() => {
+              // Fork or child-title failure leaves the source view unchanged.
+            })
+        },
+      }
+    },
+  }, ChatContent))
+  ctx.slots.inject('conversation.view', () => ctx.slots.register({
+    name: 'conversation.view', id: 'chat', order: 0,
+    label: () => t('view.chat'), locale: NS,
+  }, ChatEntry))
   registerFenceLayers(ctx)
 
   // The quota notice host lives in the frame-wide layer so a notice outlives
