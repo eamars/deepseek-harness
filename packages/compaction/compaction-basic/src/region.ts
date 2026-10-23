@@ -183,6 +183,8 @@ function unreadStepIndex(session: Session, surfaceNodes: readonly SessionSeq[]):
  * @param measurement - unified pressure and surface measurement from the conversation meter.
  * @param retainTokens - route-priced tokens of the newest nodes to keep as messages; `0` keeps none.
  * @param keepUnread - whether tool results no assistant message has followed stay behind the range.
+ * @param keepFrom - first surface node to keep; when given it replaces `retainTokens`, `keepUnread` and the
+ *   answered-history end, and only a tool-call/result pair it would split moves the range's end earlier.
  * @returns the inclusive positional seq range to compact with its route-priced
  *   tokens, or `null` when the surface holds no answered history.
  */
@@ -191,6 +193,7 @@ export function selectCompactableRange(
   measurement: TokenMeasurement,
   retainTokens: number,
   keepUnread: boolean,
+  keepFrom?: SessionSeq,
 ): { start: SessionSeq; end: SessionSeq; tokens: number } | null {
   const pricedNodes = measurement.nodes
   if (pricedNodes.length === 0) return null
@@ -211,13 +214,17 @@ export function selectCompactableRange(
     // oxlint-disable-next-line typescript/no-non-null-assertion
     retained += pricedNodes[keepFromIdx]!.tokens
   }
+  if (keepFrom !== undefined) {
+    keepFromIdx = surfaceNodes.indexOf(keepFrom)
+    if (keepFromIdx < 0) throw new Error('compaction: keepFrom is not a current surface node')
+  }
   while (keepFromIdx > firstIdx) {
     // oxlint-disable-next-line typescript/no-non-null-assertion
     const seq = surfaceNodes[keepFromIdx - 1]!
     const event = surfaceEvent(session, seq)
     // The unread step's assistant message has answered the node before it, whatever its
     // type. A checkpoint there holds nothing a new summary could add to.
-    const answered = isAssistantReply(session, event) || event.type === 'tool/result'
+    const answered = keepFrom !== undefined || isAssistantReply(session, event) || event.type === 'tool/result'
       || (keepFromIdx === unreadIdx && !(event.type === 'user/message' && isCompactCheckpointSource(event.data.source)))
     if (answered && toolPairingBalancedAfter(session, seq)) break
     keepFromIdx -= 1
