@@ -29,6 +29,7 @@ import {
 import {
   assertNoActiveCompaction,
   compactSurfaceRegion,
+  estimatedTailBudget,
   selectCompactableRange,
 } from './region.ts'
 import { isSummaryInputFailure, isSummarySizeFailure, summarizeWithLlm } from './summarizer.ts'
@@ -443,7 +444,12 @@ export class BasicCompactionEngine extends CompactionEngine {
     )
     if (measurement.totalTokens < spec.thresholdTokens) return null
 
-    const range = selectCompactableRange(agent.session, measurement, spec.retainTokens, true)
+    const range = selectCompactableRange(
+      agent.session,
+      measurement,
+      estimatedTailBudget(measurement, spec.retainTokens),
+      true,
+    )
     if (range === null) {
       if (!requireBelowThreshold) return null
       throw new Error(

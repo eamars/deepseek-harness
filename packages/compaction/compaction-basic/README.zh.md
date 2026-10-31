@@ -68,8 +68,8 @@ kind: "package-reference"
 | `thresholdRatio` | `0.9` | 用于 `floor(min(W × thresholdRatio, W − headroomTokens))` 的窗口比例。 |
 | `headroomTokens` | `32768` | 触发阈值在上下文窗口里留出的 token 数；必须为非负整数。 |
 | `retainTail` | `false` | 压缩后近期对话的保留形式：`false` 把最新的消息与工具调用以文本形式记录在检查点中；`true` 把最新的消息作为原始消息保留在检查点之后，并且不引用对话。 |
-| `retainRatio` | `0.16` | 设置 `retainTail` 后：保留在检查点之后的消息，以 `W − O` 的一部分表示；与 `retainTokens` 互斥。 |
-| `retainTokens` | — | 设置 `retainTail` 后：保留消息的绝对预算；与 `retainRatio` 互斥，并且必须低于已解析阈值。`0` 表示不保留。 |
+| `retainRatio` | `0.16` | 设置 `retainTail` 后：保留在检查点之后的消息，以 `W − O` 的一部分表示，有请求报告过用量后按提供方 token 计；与 `retainTokens` 互斥。 |
+| `retainTokens` | — | 设置 `retainTail` 后：保留消息的绝对预算，与 `retainRatio` 同一计量；与 `retainRatio` 互斥，并且必须低于已解析阈值。`0` 表示不保留。 |
 | `quoteRatio` | `0.16` | 未设置 `retainTail` 时：检查点引用的近期对话上限，以 `W` 的一部分表示；取值在 `(0, 1]` 内。它与 `quoteTokens` 中较小的一个生效。 |
 | `quoteTokens` | `32768` | 未设置 `retainTail` 时：这部分对话的绝对上限；非负整数。`0` 表示不引用对话。 |
 | `quoteBeforeSummary` | `false` | 未设置 `retainTail` 时：`true` 把引用的对话放在摘要之前，而不是之后。 |
@@ -139,7 +139,7 @@ kind: "package-reference"
 
 该后端建立在四项承诺之上：
 
-- **一个测量服务为每个决策定价。** 单例 `ctx.tokenMeter` 会在同一个已消费日志 revision 上测量最新规范已记录 envelope 与当前表层。路由适配器声明请求图片定价时，meter 会将其应用于图片历史。模型切换的压力与尾部选择使用目标定价；区域缩减验证使用上次已提交路由；已记录的替换影子价仍使用与路由无关的启发式规则，使纯投影 fold 保持一致。
+- **一个测量服务为每个决策定价。** 单例 `ctx.tokenMeter` 会在同一个已消费日志 revision 上测量最新规范已记录 envelope 与当前表层。路由适配器声明请求图片定价时，meter 会将其应用于图片历史。模型切换的压力与尾部选择使用目标定价；压力以提供方用量为基准时，尾部预算会先按锚定请求的估算表层与其报告大小之比换算为节点数值，使保留尾部与阈值按同一计量；区域缩减验证使用上次已提交路由；已记录的替换影子价仍使用与路由无关的启发式规则，使纯投影 fold 保持一致。
 - **日志记录的标记对就是事务。** 所有入口点共享一个先记录标记的区域事务：验证范围与活动锁，同步追加 `compaction/start`，准备并等待摘要，重新验证，再追加 `compaction/summary` 与替换，最后恰好进行一次闭合尝试。自动调用与显式范围调用要求数字标识的开放轮次归属与整个表层稳定；`compactNow()` 会预留空闲接纳，使用 `turn: null`，允许所选 span 之外追加仅追加上下文，flush 每次已闭合尝试，并在 `finally` 中释放接纳预留。
 - **摘要复用提供方的热前缀。** 逐字回放 surface 节点 0 处 `system/message` 所承载的系统提示词、上次已路由请求的工具与已遮蔽区域消息，并在摘要目标与该请求同路由时沿用其 reasoning effort，使辅助调用成为会话的真正前缀，因此只有尾随指令与摘要输出未缓存。
 - **`summarize()` 是唯一的子类钩子。** 基于模板或远程摘要器的子类可以覆盖它，同时压力、引用的对话或保留的尾部、被引用的源事件、缩减验证与已遮蔽 token 计量仍由 token meter 负责。
