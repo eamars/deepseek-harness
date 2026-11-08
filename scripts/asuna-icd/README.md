@@ -120,6 +120,7 @@ Contents: [Install](#ins-install-and-composition) · [Framework](#fw-plugin-fram
 | CMP-3 | A plugin can compact a conversation now while keeping everything from a chosen sequence number verbatim. The kept tail counts toward the model's tokens. The result says what was shadowed and the compaction id; a failure says where (commit or persistence). | No turn-end compaction: her whole last turn is not kept word for word. | F | `compactNow(agent, signal, undefined, {keepFrom})`; Asuna detects it by `compactNow.length >= 4` |
 | CMP-4 | A plugin can record that some images in earlier messages are offloaded, so later requests leave them out. | One refused picture fails every later turn. | I | `image/offload {targets[{seq, imageIndexes}]}`, as `dsh-compaction-image-offload` projects it |
 | CMP-5 | When a request overflows the window, DSH compacts once and, if that fails, ends the turn with a context-window-exceeded error. | Her full conversation is never carried to a new one. | P | overflow compaction in the agent loop |
+| CMP-6 | A compaction inside a turn keeps its recent tail counted in the model's own tokens, the unit its threshold is checked in, so the next request is below that threshold. | Every next step compacts again, folding a few nodes each time, until a summary is refused as not smaller than what it replaces; a long action-brain task spends an hour compacting. | F | `retainRatio`/`retainTokens` converted by `estimatedTailBudget` (`dsh-compaction-basic` `region.ts`) when pressure rests on provider usage |
 
 ## SCH. Schedule
 
@@ -181,7 +182,7 @@ behaviour.
 | `llm.spec.ts` | LLM-1, LLM-2, LLM-3, LLM-4 | behaviour; LLM-4 a source check of the failure codes |
 | `wire.spec.ts` | LLM-1, SES-6 | behaviour, through the pi-ai and DeepSeek adapters |
 | `ses.spec.ts` | SES-1, SES-3, SES-5, SES-6, SES-7, SES-9, SES-10, SES-11 | behaviour |
-| `cmp.spec.ts` | CMP-1, CMP-2, CMP-3, CMP-5, TL-6 | behaviour |
+| `cmp.spec.ts` | CMP-1, CMP-2, CMP-3, CMP-5, CMP-6, TL-6 | behaviour |
 | `sch.spec.ts` | SCH-1, SCH-2, SCH-3, SCH-4, SCH-5 | behaviour on DSH's schedule test harness; SCH-4 a source check |
 | `svc.spec.ts` | SVC-1, SVC-2, SVC-4, SVC-5, SVC-6 | behaviour; SVC-6 checks the exports only |
 | `fw.spec.ts` | FW-1, FW-3 | behaviour |
