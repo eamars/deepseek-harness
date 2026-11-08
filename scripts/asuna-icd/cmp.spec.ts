@@ -1,10 +1,11 @@
-/** CMP: a plugin's own compaction summary, applied atomically, and compaction that keeps a whole last turn (README.md, CMP). */
+/** CMP: a plugin's own compaction summary, applied atomically, compaction that keeps a whole last turn, and a kept
+ * tail counted in the model's tokens (README.md, CMP). */
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
 import { LlmError } from '@deepseek-ai/dsh-llm'
-import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
+import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import * as CommandCompact from '@deepseek-ai/dsh-command-compact'
 import CommandRuntime from '@deepseek-ai/dsh-commands'
@@ -146,5 +147,48 @@ describe('CMP. Overflow', () => {
     await agent.whenIdle()
     expect(summaries).toBe(1)
     expect(codes).toContain('CONTEXT_WINDOW_EXCEEDED')
+  })
+})
+
+describe('CMP. Pressure', () => {
+  it('CMP-6 a pressure compaction keeps its recent tail in provider tokens, so the next request is below the threshold it was checked against', async () => {
+    // The provider counts twice DSH's estimate, as it does for mixed code and Chinese. A tail counted in the estimate
+    // would hold twice the tokens it names, the compaction would end at or above its own threshold, and every next
+    // step would compact again.
+    const live: { agent?: Agent } = {}
+    const provider: number[] = []
+    const reported = (reply: string) => (): StreamChunk[] => {
+      provider.push(2 * ctx!.tokenMeter.measure(live.agent!.session).surfaceTokens)
+      const usage = { inputTokens: provider.at(-1)!, outputTokens: 1 }
+      return text(reply).map(chunk => chunk.type === 'usage' ? { ...chunk, usage } : chunk)
+    }
+    const info = { context: { contextWindow: 1_000_000 }, defaultMaxTokens: 16 }
+    const run = await host(new ScriptedModel(['one', 'two', 'three', 'four'].map(reported), info))
+    ctx = run.ctx
+    await ctx.plugin(TokenMeter)
+    const agent = live.agent = await open(ctx, 'cmp-6')
+    for (const words of [`turn one ${OLD}`, `turn two ${OLD}`, `turn three ${OLD}`]) {
+      agent.followup(person(words))
+      await agent.whenIdle()
+    }
+    const measured = ctx.tokenMeter.measure(agent.session)
+    expect(measured.baseline.kind).toBe('usage')
+
+    const estimated = measured.surfaceTokens
+    info.context.contextWindow = 3 * estimated
+    const threshold = Math.floor(0.5 * info.context.contextWindow)
+    expect(measured.totalTokens).toBeGreaterThanOrEqual(threshold)
+    let summaries = 0
+    class Own extends BasicCompactionEngine {
+      override summarize(): ReturnType<Summarize> {
+        summaries += 1
+        return Promise.resolve({ summary: [{ type: 'text', text: 'OWN CHECKPOINT' }], provider: 'scripted', model: 'scripted' })
+      }
+    }
+    await ctx.plugin(Own, { auto: true, thresholdRatio: 0.5, headroomTokens: 1, maxTokens: 64, retainTokens: Math.floor(0.6 * estimated) })
+    agent.followup(person('turn four'))
+    await agent.whenIdle()
+    expect(summaries).toBe(1)
+    expect(provider.at(-1)).toBeLessThan(threshold)
   })
 })
