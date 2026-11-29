@@ -1,11 +1,11 @@
-/** CMP: a plugin's own compaction summary, applied atomically, compaction that keeps a whole last turn, and a kept
- * tail counted in the model's tokens (README.md, CMP). */
+/** CMP: a plugin's own compaction summary, applied atomically, compaction that keeps a whole last turn, a kept
+ * tail counted in the model's tokens, and a plugin's own checkpoint frame (README.md, CMP). */
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
 import { LlmError } from '@deepseek-ai/dsh-llm'
-import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
+import type { ContentBlock, GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import * as CommandCompact from '@deepseek-ai/dsh-command-compact'
 import CommandRuntime from '@deepseek-ai/dsh-commands'
@@ -190,5 +190,66 @@ describe('CMP. Pressure', () => {
     await agent.whenIdle()
     expect(summaries).toBe(1)
     expect(provider.at(-1)).toBeLessThan(threshold)
+  })
+})
+
+describe('CMP. Checkpoint frame', () => {
+  const OWN: ContentBlock[] = [{ type: 'text', text: 'OWN CHECKPOINT' }]
+  /** The engine with its summary and, optionally, its frame replaced, as Asuna's RoleCompactionEngine replaces both. */
+  function framed(target: Context, frame?: (summary: readonly ContentBlock[]) => ContentBlock[]): BasicCompactionEngine {
+    class Own extends BasicCompactionEngine {
+      override summarize(): ReturnType<Summarize> { return Promise.resolve({ summary: OWN, provider: 'scripted', model: 'scripted' }) }
+      protected override frameCheckpoint(summary: readonly ContentBlock[]): ContentBlock[] {
+        return frame === undefined ? super.frameCheckpoint(summary) : frame(summary)
+      }
+    }
+    return new Own(target, { auto: false })
+  }
+  const compactLastTurnKept = async (compaction: BasicCompactionEngine, agent: Agent) =>
+    compaction.compactNow(agent, new AbortController().signal, undefined, { keepFrom: userSeqs(agent)[2]! })
+
+  it('CMP-7 the frame hook is called once with the summary blocks, and its return is what the checkpoint carries', async () => {
+    const run = await host(new ScriptedModel([text('one'), text('two'), text('three'), text('after')], { context: { contextWindow: 100_000 } }))
+    ctx = run.ctx
+    await ctx.plugin(TokenMeter)
+    const calls: (readonly ContentBlock[])[] = []
+    const compaction = framed(ctx, (summary) => {
+      calls.push(summary)
+      return [{ type: 'text', text: 'OWN FRAME' }, ...summary]
+    })
+    const agent = await threeTurns(ctx)
+
+    expect(await compactLastTurnKept(compaction, agent)).not.toBeNull()
+    expect(calls).toEqual([OWN])
+    agent.followup(person('next'))
+    await agent.whenIdle()
+    const next = sent(run.model.requests.at(-1)!)
+    expect(next).toContain('OWN FRAME')
+    expect(next).toContain('OWN CHECKPOINT')
+    expect(next).not.toContain('compacted-summary')
+  })
+
+  it('CMP-7 by default the checkpoint carries the summary inside the <compacted-summary> tags of DSH', async () => {
+    const run = await host(new ScriptedModel([text('one'), text('two'), text('three'), text('after')], { context: { contextWindow: 100_000 } }))
+    ctx = run.ctx
+    await ctx.plugin(TokenMeter)
+    const agent = await threeTurns(ctx)
+
+    expect(await compactLastTurnKept(framed(ctx), agent)).not.toBeNull()
+    agent.followup(person('next'))
+    await agent.whenIdle()
+    expect(sent(run.model.requests.at(-1)!)).toMatch(/<compacted-summary>[^]*OWN CHECKPOINT[^]*<\/compacted-summary>/)
+  })
+
+  it('CMP-7 the size check prices what the frame hook returns: a frame larger than the span fails and changes nothing', async () => {
+    const run = await host(new ScriptedModel([text('one'), text('two'), text('three')], { context: { contextWindow: 100_000 } }))
+    ctx = run.ctx
+    await ctx.plugin(TokenMeter)
+    const compaction = framed(ctx, summary => [{ type: 'text', text: OLD.repeat(10) }, ...summary])
+    const agent = await threeTurns(ctx)
+    const before = [...agent.session.surface.nodes]
+
+    await expect(compactLastTurnKept(compaction, agent)).rejects.toThrow(/smaller/)
+    expect([...agent.session.surface.nodes]).toEqual(before)
   })
 })
