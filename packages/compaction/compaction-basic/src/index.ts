@@ -11,7 +11,7 @@ import type { CompactionResult, CompactionTrigger } from '@deepseek-ai/dsh-compa
 import type { EpochHeader, Session, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import { CONTEXT_WINDOW_EXCEEDED_CODE, LlmError, errorChain } from '@deepseek-ai/dsh-llm'
-import type { LlmCallConfig } from '@deepseek-ai/dsh-llm'
+import type { ContentBlock, LlmCallConfig } from '@deepseek-ai/dsh-llm'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
 import type { Agent, ModelSelection, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import type { CommandId } from '@deepseek-ai/dsh-commands/types'
@@ -32,7 +32,7 @@ import {
   estimatedTailBudget,
   selectCompactableRange,
 } from './region.ts'
-import { isSummaryInputFailure, isSummarySizeFailure, summarizeWithLlm } from './summarizer.ts'
+import { frameSummary, isSummaryInputFailure, isSummarySizeFailure, summarizeWithLlm } from './summarizer.ts'
 import type { SummarizationInput, SummaryResult, SummaryRoute } from './summarizer.ts'
 import type {
   BasicCompactionConfig,
@@ -138,9 +138,9 @@ const modelPolicy: z<ModelCompactPolicyConfig> = z.object({
  * Dependency-light compaction backend using `ctx.tokenMeter` for pressure,
  * recent-dialogue budgets, cited source events, and summary-convergence pricing.
  *
- * `summarize()` is the sole subclass customization hook; the replay and durable
- * mutation strategy stays fixed so every pricing decision uses the singleton
- * token meter.
+ * `summarize()` and `frameCheckpoint()` are the subclass customization hooks;
+ * the replay and durable mutation strategy stays fixed so every pricing
+ * decision uses the singleton token meter.
  */
 export class BasicCompactionEngine extends CompactionEngine {
   static inject = ['llm', 'tokenMeter', 'sessions', 'sessionProjections']
@@ -310,7 +310,7 @@ export class BasicCompactionEngine extends CompactionEngine {
    * agent options. When that route fails for a reason other than the request's
    * input or cancellation, the call is repeated once on the model currently
    * selected for the next request, under that model's policy.
-   * Override this sole hook for a template or remote summarizer.
+   * Override this hook for a template or remote summarizer.
    * @param input - replayed conversation prefix (system, tools, and leading messages) to condense.
    * @param agent - supplies the session history, fallback model, and session id.
    * @param signal - optional cancellation forwarded to the adapter.
@@ -339,6 +339,25 @@ export class BasicCompactionEngine extends CompactionEngine {
       )
       return summarizeWithLlm(this.ctx, resolveTargetPolicy(this.config, selected), input, agent, selected, signal)
     }
+  }
+
+  /**
+   * Frame summary blocks as the replacement checkpoint message's content.
+   * Override this hook to replace the default preamble and tags. The framed
+   * result is what the shrink check prices against the shadowed span; a quote
+   * that does not fit is framed again shorter or left out, so one compaction
+   * can call this more than once.
+   * @param summary - safe text-only blocks returned by `summarize()`.
+   * @param recent - quoted recent dialogue the checkpoint is to carry; absent when it quotes none, as under `retainTail`.
+   * @param quote - placement and failed-call settings of that quote.
+   * @returns content for the checkpoint `user/message`.
+   */
+  protected frameCheckpoint(
+    summary: readonly ContentBlock[],
+    recent?: string,
+    quote?: Parameters<typeof frameSummary>[2],
+  ): ContentBlock[] {
+    return frameSummary(summary, recent, quote)
   }
 
   /**
@@ -610,12 +629,13 @@ export class BasicCompactionEngine extends CompactionEngine {
     }
   }
 
-  /** Bind the effective token meter and dynamically dispatched summarizer hook. */
+  /** Bind the effective token meter and the dynamically dispatched summarizer and frame hooks. */
   private regionDependencies(): Parameters<typeof compactSurfaceRegion>[0] {
     return {
       meter: this.ctx.tokenMeter,
       fileText: ref => this.ctx.llm.fileRequestText(ref),
       summarize: (input, owner, abort) => this.summarize(input, owner, abort),
+      frame: (summary, recent, quote) => this.frameCheckpoint(summary, recent, quote),
       recover: (error, agent, sourceEventSeqs, signal) => this.ctx.waterfall('compaction/summary-error', {
         session: agent.session,
         sourceEventSeqs,

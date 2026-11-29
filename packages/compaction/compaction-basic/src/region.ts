@@ -26,13 +26,14 @@ import { SessionSeq, type Session, type SessionEvent } from '@deepseek-ai/dsh-se
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { recentMessages } from './recent-messages.ts'
 import type { FileText } from './recent-messages.ts'
-import { frameSummary, OMISSION_NOTE, OMISSION_NOTE_TOKENS, SummaryTooLargeError } from './summarizer.ts'
-import type { SummarizationInput, SummaryResult } from './summarizer.ts'
+import { OMISSION_NOTE, OMISSION_NOTE_TOKENS, SummaryTooLargeError } from './summarizer.ts'
+import type { frameSummary, SummarizationInput, SummaryResult } from './summarizer.ts'
 import type { ToolResultLimits } from './types.ts'
 interface RegionDependencies {
   readonly meter: TokenMeter
   readonly fileText: FileText
   summarize(input: SummarizationInput, agent: Agent, signal?: AbortSignal): Promise<SummaryResult>
+  readonly frame: typeof frameSummary
   recover(error: unknown, agent: Agent, sourceEventSeqs: readonly SessionSeq[], signal?: AbortSignal): boolean
   /** Cut the middle of one tool result's text; `null` when it is within `limits` or no pruner is installed. */
   shorten(content: readonly ContentBlock[], limits: ToolResultLimits): ContentBlock[] | null
@@ -265,7 +266,7 @@ export function selectCompactableRange(
  * the compaction lock before summarization yields. Every later failure makes
  * exactly one `compaction/end` attempt; a failed close deliberately leaves the
  * unmatched start detectable.
- * @param dependencies - conversation meter and dynamically dispatched summarizer hook.
+ * @param dependencies - conversation meter and dynamically dispatched summarizer and frame hooks.
  * @param session - session whose surface is mutated.
  * @param start - inclusive first surface-node seq.
  * @param end - inclusive last surface-node seq.
@@ -661,7 +662,7 @@ async function summarizeCompaction(
   }
   const source = compactCheckpointSource(compactionId, options.sourceCommandId)
   const frame = (recent?: string): UserMessage => createUserMessage({
-    content: frameSummary(summaryResult.summary, recent, options),
+    content: dependencies.frame(summaryResult.summary, recent, options),
     source,
   })
   const replaced = buildSummarizationInput(agent.session, prepared.shadowedSeqs).messages
