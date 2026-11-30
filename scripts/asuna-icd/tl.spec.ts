@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import { PERSONA_PREFIX_SECTION } from '@deepseek-ai/dsh-system-prompt'
 import { validateArgs } from '@deepseek-ai/dsh-tools'
+import { AgentToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { Config as TodoConfig } from '@deepseek-ai/dsh-tool-todo'
 import { Config as WebToolConfig } from '@deepseek-ai/dsh-tool-web'
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
@@ -140,6 +141,27 @@ describe('TL. Prompt and tools', () => {
     const wrongType = validateArgs(spec, { op: 'add', count: 'x', label: 3 })
     expect(wrongType).toContainEqual(expect.stringMatching(/^"count" must be an? .+$/))
     expect(wrongType).toContainEqual('"label" must be a string')
+  })
+
+  it('TL-7 a plugin sets the tools one Agent sees before its step starts; a set changed during a step applies from the next', async () => {
+    const run = await host(new ScriptedModel([toolCall('c1', 'home_tool', {}), text('after'), text('no tools')]))
+    ctx = run.ctx
+    const stages = new AgentToolRegistry()
+    // home_tool runs during the first turn, after `agent` is assigned.
+    stages.register(textTool('home_tool', () => { stages.set(agent, ['group_tool']); return 'home ran' }))
+    stages.register(textTool('group_tool', () => 'group ran'))
+    const agent = await open(ctx, 'tl-7', (scope) => { scope.tools.include(stages) })
+    stages.set(agent, ['home_tool'])
+    agent.followup(person('first'))
+    await agent.whenIdle()
+    stages.set(agent, [])
+    agent.followup(person('second'))
+    await agent.whenIdle()
+
+    expect(toolNames(run.model.requests[0]!)).toEqual(['home_tool'])
+    expect(toolNames(run.model.requests[1]!)).toEqual(['group_tool'])
+    expect(toolNames(run.model.requests[2]!)).toEqual([])
+    expect(toolResults(agent)[0]).toContain('home ran')
   })
 })
 
