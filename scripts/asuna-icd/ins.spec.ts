@@ -43,8 +43,9 @@ describe('INS. Install and composition (source checks)', () => {
     for (const id of ['session-persistence-jsonl', 'web', 'agent-preset-registry', 'agent-default-model', 'session-title-llm']) {
       expect(base, id).toMatch(new RegExp(`id: ${id}\\b`))
     }
-    expect(base).toContain('searchProvider')
+    // 0.2.2-rc.4: the base no longer sets searchProvider; a profile still may (the web seam's Config).
     expect(base).toContain('fetchProvider')
+    expect(read('packages/web/web/src/index.ts')).toMatch(/searchProvider: z\.string\(\)/)
     expect(sources('packages/boot/app-boot/src', 'packages/util/home-paths/src')).toContain('dshHomePath')
   })
 
