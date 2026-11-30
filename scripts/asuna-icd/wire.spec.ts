@@ -15,6 +15,7 @@ import type {
 import LlmRuntime, { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, StreamChunk, UserMessage } from '@deepseek-ai/dsh-llm'
 import DeepSeekLlmApiExtensionRegistry from '@deepseek-ai/dsh-deepseek-llm-api-extensions'
+import DeepSeekAuth from '@deepseek-ai/dsh-deepseek-auth'
 import * as LlmDeepSeek from '@deepseek-ai/dsh-llm-deepseek-api-key'
 import * as LlmPiAi from '@deepseek-ai/dsh-llm-pi-ai'
 import { scratch } from './harness.ts'
@@ -97,6 +98,7 @@ const ADAPTERS = {
     vi.stubEnv('DSH_HOME', home.root)
     vi.stubEnv('DEEPSEEK_API_KEY', 'test-key')
     await target.plugin(DeepSeekLlmApiExtensionRegistry)
+    await target.plugin(DeepSeekAuth)
     await target.plugin(LlmDeepSeek, { baseURL: url, models: [{ id: 'm', inputModalities: ['text', 'image'] }] })
     return { provider: 'deepseek-official', model: 'm' }
   },
