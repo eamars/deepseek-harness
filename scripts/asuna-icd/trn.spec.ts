@@ -96,6 +96,27 @@ describe('TRN. Inbox and turns', () => {
     expect(wordsOf(run.model.requests[2]!)).toContain('steered mid-stage')
   })
 
+  it('TRN-3 an inserted message is heard while the agent is idle, in time to take it out before the turn it woke claims it; that turn sends no request', async () => {
+    const run = await host(new ScriptedModel([text('answered when given back')]))
+    ctx = run.ctx
+    const agent = await open(ctx, 'trn-3-idle')
+    const taken: string[] = []
+    ctx.on('agent/inbox/inserted', ({ agent: subject, message }) => {
+      if (subject !== agent || taken.includes(message.id)) return
+      if (subject.inbox.remove(message.id)) taken.push(message.id)
+    })
+    const held = person('held until its stage is known')
+    agent.followup(held)
+    await agent.whenIdle()
+    expect(taken).toEqual([held.id])
+    expect(run.model.requests).toHaveLength(0)
+
+    agent.followup(held)
+    await agent.whenIdle()
+    expect(run.model.requests).toHaveLength(1)
+    expect(wordsOf(run.model.requests[0]!)).toContain('held until its stage is known')
+  })
+
   it('TRN-4 claim, assembly, pre-step, request, stream, step end, turn-stopping, idle run in that order; a steer in turn-stopping continues the turn', async () => {
     const run = await host(new ScriptedModel([text('first'), text('second')]))
     ctx = run.ctx
