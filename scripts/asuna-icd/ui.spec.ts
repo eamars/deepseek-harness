@@ -60,7 +60,7 @@ describe('UI. Web UI (source checks)', () => {
 
   it('UI-6 DSH\'s ContextMeter component still takes useProjection and t and reads the two projections', () => {
     const meter = readFileSync(join(ROOT, 'packages/client/ui-conversation/src/client/skeleton/ContextMeter.tsx'), 'utf8')
-    expect(meter).toMatch(/export function ContextMeter\(\{ useProjection, t \}/)
+    expect(meter).toMatch(/export function ContextMeter\(\{ useProjection, t, Portal \}/)
     expect(meter).toContain('\'contextPressure\'')
   })
 
