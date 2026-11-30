@@ -19,7 +19,7 @@ const FRAGMENT_FLOW: ChatFlowHookContext = {
 /** @param props - current Conversation owner. @returns the native main Chat occurrence. */
 export function ChatEntry(props: ChatEntryProps) {
   return props.renderFactorySlot('conversation.chat.content', { variant: 'main',
-    inspectCall: props.inspectCall, viewRequest: props.viewRequest,
+    inspectCall: props.inspectCall, inspectRequest: props.inspectRequest, viewRequest: props.viewRequest,
     openView: props.openView, completeViewRequest: props.completeViewRequest })
 }
 
