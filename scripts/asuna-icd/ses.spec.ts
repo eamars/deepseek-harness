@@ -1,8 +1,7 @@
 /** SES: sessions opened on chosen ids, cold access to their logs, plugin records and the event vocabulary (README.md, SES). */
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
-import { SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
-import { buildForkSeed } from '@deepseek-ai/dsh-session/fork'
+import { buildForkSeed, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
 import { host, MODEL, open, person, scratch, ScriptedModel, text, textTool, toolCall } from './harness.ts'
