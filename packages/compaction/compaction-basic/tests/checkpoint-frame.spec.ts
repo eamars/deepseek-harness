@@ -5,7 +5,10 @@ import { frameSummary } from '@deepseek-ai/dsh-compaction-basic/src/summarizer.t
 import type { SummarizationInput, SummaryResult } from '@deepseek-ai/dsh-compaction-basic/src/summarizer.ts'
 import LlmRuntime, { createAssistantMessage, createUserMessage, LlmAdapter } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, LlmResolvedModelInfo, StreamChunk, UserMessage } from '@deepseek-ai/dsh-llm'
-import SessionStore, { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore, { type Session } from '@deepseek-ai/dsh-session-store'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import { createDetachedSession } from '@deepseek-ai/dsh-agent-loop-testkit'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -36,15 +39,16 @@ class TextAdapter extends LlmAdapter {
   }
 }
 
-function service<T extends BasicCompactionEngine>(Engine: new (ctx: Context, config: { auto: boolean }) => T): T {
+function service<T extends BasicCompactionEngine>(Engine: new (ctx: Context, config: { auto: boolean }) => T): { ctx: Context; engine: T } {
   const ctx = new Context()
   void new LlmRuntime(ctx)
-  void new SessionStore(ctx)
+  new PersistedSessionDataService(ctx)
+  new SessionStore(ctx)
   new SessionProjectionRegistry(ctx)
   void new TokenMeter(ctx)
   ctx.llm.registerAdapter([MODEL], new TextAdapter())
   ctx.sessions.flush = () => Promise.resolve(false)
-  return new Engine(ctx, { auto: false })
+  return { ctx, engine: new Engine(ctx, { auto: false }) }
 }
 
 function idleAgent(session: Session): Agent {
@@ -58,8 +62,8 @@ function idleAgent(session: Session): Agent {
 }
 
 /** Three closed text turns, so a 0-token tail leaves something to compact. */
-function threeTurns(): Session {
-  const session = Session.create(SessionId('checkpoint-frame'))
+async function threeTurns(ctx: Context): Promise<Session> {
+  const session = await createDetachedSession(ctx, { id: SessionId('checkpoint-frame') })
   for (const turn of [1, 2, 3]) {
     session.append('turn/start', { turn })
     session.append('user/message', createUserMessage({
@@ -93,16 +97,18 @@ function checkpointContent(session: Session): ContentBlock[] {
 
 describe('frameCheckpoint', () => {
   it('frames the checkpoint with the default preamble and tags when not overridden', async () => {
-    const session = threeTurns()
+    const { ctx, engine } = service(FixedSummaryEngine)
+    const session = await threeTurns(ctx)
 
-    expect(await service(FixedSummaryEngine).compactNow(idleAgent(session), SIGNAL)).not.toBeNull()
+    expect(await engine.compactNow(idleAgent(session), SIGNAL)).not.toBeNull()
     expect(checkpointContent(session)).toEqual(frameSummary([{ type: 'text', text: 'checkpoint' }]))
   })
 
   it('carries a subclass frame, and nothing of the default, in the checkpoint', async () => {
-    const session = threeTurns()
+    const { ctx, engine } = service(OwnFrameEngine)
+    const session = await threeTurns(ctx)
 
-    expect(await service(OwnFrameEngine).compactNow(idleAgent(session), SIGNAL)).not.toBeNull()
+    expect(await engine.compactNow(idleAgent(session), SIGNAL)).not.toBeNull()
     expect(checkpointContent(session)).toEqual([
       { type: 'text', text: 'Earlier, in short:' },
       { type: 'text', text: 'checkpoint' },

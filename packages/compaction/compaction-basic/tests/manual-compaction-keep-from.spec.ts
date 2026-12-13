@@ -11,7 +11,10 @@ import LlmRuntime, {
   ToolCallId,
 } from '@deepseek-ai/dsh-llm'
 import type { LlmResolvedModelInfo, StreamChunk } from '@deepseek-ai/dsh-llm'
-import SessionStore, { Session, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
+import { SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
+import SessionStore, { type Session } from '@deepseek-ai/dsh-session-store'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import { createDetachedSession } from '@deepseek-ai/dsh-agent-loop-testkit'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -39,7 +42,8 @@ class TextAdapter extends LlmAdapter {
 function service(): { ctx: Context; compact: FixedSummaryEngine } {
   const ctx = new Context()
   void new LlmRuntime(ctx)
-  void new SessionStore(ctx)
+  new PersistedSessionDataService(ctx)
+  new SessionStore(ctx)
   new SessionProjectionRegistry(ctx)
   void new TokenMeter(ctx)
   ctx.llm.registerAdapter([MODEL], new TextAdapter())
@@ -61,8 +65,12 @@ function idleAgent(session: Session): Agent {
  * Two closed text turns, then a closed third turn of several surface nodes:
  * prompt, a tool call, its result, and a final answer.
  */
-function threeTurns(): { session: Session; turn3: { user: SessionSeq; call: SessionSeq; result: SessionSeq; answer: SessionSeq } } {
-  const session = Session.create(SessionId('keep-from'))
+let sessions = 0
+
+interface ThreeTurns { session: Session; turn3: { user: SessionSeq; call: SessionSeq; result: SessionSeq; answer: SessionSeq } }
+
+async function threeTurns(ctx: Context): Promise<ThreeTurns> {
+  const session = await createDetachedSession(ctx, { id: SessionId(`keep-from-${++sessions}`) })
   const user = (turn: number): SessionSeq => session.append('user/message', createUserMessage({
     content: [{ type: 'text', text: `${PROMPT} ${turn}` }],
     source: { kind: 'user' },
@@ -115,8 +123,8 @@ function keptTail(session: Session, end: SessionSeq): SessionSeq[] {
 
 describe('compactNow keepFrom', () => {
   it('keeps the whole last turn verbatim from the given surface node', async () => {
-    const { compact } = service()
-    const { session, turn3 } = threeTurns()
+    const { ctx, compact } = service()
+    const { session, turn3 } = await threeTurns(ctx)
 
     const result = await compact.compactNow(idleAgent(session), SIGNAL, undefined, { keepFrom: turn3.user })
 
@@ -128,7 +136,7 @@ describe('compactNow keepFrom', () => {
 
   it('walks back from an unbalanced keepFrom to the tool call it answers', async () => {
     const { ctx } = service()
-    const { session, turn3 } = threeTurns()
+    const { session, turn3 } = await threeTurns(ctx)
 
     const range = selectCompactableRange(session, ctx.tokenMeter.measure(session), 0, turn3.result)
 
@@ -137,8 +145,8 @@ describe('compactNow keepFrom', () => {
   })
 
   it('returns null without a bracket when keepFrom leaves nothing before it', async () => {
-    const { compact } = service()
-    const { session } = threeTurns()
+    const { ctx, compact } = service()
+    const { session } = await threeTurns(ctx)
     const before = session.snapshotEvents().length
 
     const first = session.surface.nodes[0]!
@@ -147,8 +155,8 @@ describe('compactNow keepFrom', () => {
   })
 
   it('refuses a keepFrom that is not a current surface node, writing nothing', async () => {
-    const { compact } = service()
-    const { session } = threeTurns()
+    const { ctx, compact } = service()
+    const { session } = await threeTurns(ctx)
     const before = session.snapshotEvents().length
     const notOnSurface = session.snapshotEvents().find(event => event.type === 'turn/start')!.seq
 
@@ -159,8 +167,8 @@ describe('compactNow keepFrom', () => {
 
   it('without keepFrom selects exactly the fixed 0-token tail, as before', async () => {
     const { ctx, compact } = service()
-    const plain = threeTurns()
-    const withEmptyOptions = threeTurns()
+    const plain = await threeTurns(ctx)
+    const withEmptyOptions = await threeTurns(ctx)
     const expected = selectCompactableRange(plain.session, ctx.tokenMeter.measure(plain.session), 0)
 
     const a = await compact.compactNow(idleAgent(plain.session), SIGNAL)
