@@ -903,8 +903,8 @@ describe('pressure measurement and retention', () => {
 
   it('counts the retained tail in provider tokens when usage reports more than the estimate', async () => {
     // One open-turn step after closed turns; `usage`, when given, is the provider's report of that request.
-    const reported = (usage?: TokenUsage): Session => {
-      const session = conversation(6)
+    const reported = async (usage?: TokenUsage): Promise<Session> => {
+      const session = await conversation(fixtureCtx, 6)
       session.append('user/message', createUserMessage({
         content: [{ type: 'text', text: 'fixture '.repeat(40).trim() }],
         source: { kind: 'user' },
@@ -924,13 +924,13 @@ describe('pressure measurement and retention', () => {
       session.append('step/end', { turn: 7, step: 1 })
       return session
     }
-    const estimated = createContext().tokenMeter.measure(reported()).totalTokens
+    const estimated = createContext().tokenMeter.measure(await reported()).totalTokens
     // The provider counts twice the estimate: the threshold sits between the two, and a tail of
     // `retainTokens` read as an estimate would hold twice that, more than the threshold leaves room for.
     const contextWindow = 3 * estimated
     const ctx = createContext(contextWindow)
     const compact = service({ auto: false, thresholdRatio: 0.5, retainTokens: Math.floor(0.6 * estimated) }, ctx)
-    const session = reported({ inputTokens: 2 * estimated, outputTokens: 0 })
+    const session = await reported({ inputTokens: 2 * estimated, outputTokens: 0 })
     expect(ctx.tokenMeter.measure(session).totalTokens).toBeGreaterThanOrEqual(contextWindow / 2)
 
     expect(await compactIfNeeded(compact, session)).not.toBeNull()
