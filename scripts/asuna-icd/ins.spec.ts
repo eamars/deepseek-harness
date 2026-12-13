@@ -108,8 +108,14 @@ describe('INS. Plugin compatibility (behaviour)', () => {
 
 describe('Host facts a plugin reads (source checks)', () => {
   it('SES-4 the projection cache takes a cold snapshot and writes it, and a session-added event reaches open browsers', () => {
-    const cache = sources('packages/session/session-projection-cache/src')
-    for (const method of ['coldSnapshot(', 'cachedSnapshot(', 'async write(']) expect(cache, method).toContain(method)
+    // 0.2.3-alpha.4: the cold snapshot is a write-mode open of Session data restored as a Session and written by the
+    // cache; the zero-I/O read moved from the cache to the projection registry.
+    expect(sources('packages/session/session-projection-cache/src'), 'cache write').toContain('async write(session: Session)')
+    const data = sources('packages/core/session-data/src')
+    expect(data, 'write-mode open').toMatch(/abstract open\(id: SessionId, options: SessionDataWriteOptions\)/)
+    expect(data, 'read-mode open').toMatch(/abstract open\(id: SessionId, options: SessionDataReadOptions\)/)
+    expect(sources('packages/core/session-store/src'), 'restore from data').toMatch(/static fromData\(/)
+    expect(sources('packages/session/session-projection/src'), 'cached read').toContain('getProjectionsFromCache(')
     expect(sources('packages/api/remotes/src')).toMatch(/event: 'api-session\/added', mode: 'emit'/)
     expect(sources('packages/api/session-controller/src')).toContain('$on(\'api-session/added\'')
   })

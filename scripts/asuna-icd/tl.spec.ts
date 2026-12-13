@@ -9,6 +9,9 @@ import { AgentToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { Config as TodoConfig } from '@deepseek-ai/dsh-tool-todo'
 import { Config as WebToolConfig } from '@deepseek-ai/dsh-tool-web'
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
+import FsLocal from '@deepseek-ai/dsh-fs-local'
+import WorkingDirectory from '@deepseek-ai/dsh-working-directory'
+import * as WorkingDirectoryContext from '@deepseek-ai/dsh-working-directory-context'
 import { host, open, person, ScriptedModel, text, textTool, toolCall } from './harness.ts'
 
 let ctx: Context | undefined
@@ -34,8 +37,10 @@ describe('TL. Prompt and tools', () => {
       prompt.section({ name, order: prompt.getSectionOrder(order), text: `GLOBAL ${name}` })
     }
     prompt.context({ name: 'test:runtime', order: prompt.getContextOrder('WORKING_DIRECTORY') + 1, text: 'GLOBAL runtime snapshot' })
-    prompt.context({ name: 'working-directory:current', order: prompt.getContextOrder('WORKING_DIRECTORY'), required: true,
-      text: 'GLOBAL /a/real/local/path' })
+    // 0.2.3-alpha.4: the working-directory line is DSH's own plugin, which re-asserts its entry around every assembly.
+    await ctx.plugin(FsLocal)
+    await ctx.plugin(WorkingDirectory)
+    await ctx.plugin(WorkingDirectoryContext)
 
     const scoped = await open(ctx, 'tl-1-scoped', (scope) => {
       const p = scope.systemPrompt
@@ -59,10 +64,11 @@ describe('TL. Prompt and tools', () => {
     expect(inScope).toContain('SCOPED persona')
     expect(inScope).not.toContain('GLOBAL')
     expect(inScope).not.toContain('powered by DeepSeek Harness')
+    expect(inScope).not.toContain('Current working directory')
     expect(outside).toContain('GLOBAL harness:source')
     expect(outside).toContain('powered by DeepSeek Harness')
     expect(outside).toContain('GLOBAL runtime snapshot')
-    expect(outside).toContain('GLOBAL /a/real/local/path')
+    expect(outside).toContain('Current working directory: ')
   })
 
   it('TL-1 DSH still registers the sections Asuna blanks under these names', () => {
@@ -72,7 +78,7 @@ describe('TL. Prompt and tools', () => {
     expect(at('packages/context/harness-dev-context/src/index.ts')).toContain("'app:web-surface'")
     expect(at('packages/deliverables/deliverable-file-references/src/index.ts')).toContain("'ui:deliverable-file-references'")
     expect(at('packages/web/tool-web/src/search.ts')).toContain("'tool:web_search'")
-    expect(at('packages/session/working-directory/src/index.ts')).toContain("'working-directory:current'")
+    expect(at('packages/context/working-directory-context/src/index.ts')).toContain("'working-directory:current'")
   })
 
   it('TL-2 a scope empties its inherited tools and registers its own; a guard refuses in its own words before validation; a tool can end the turn', async () => {

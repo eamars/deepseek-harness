@@ -53,7 +53,7 @@ async function plansOf(service: Context['schedule'], sessionId: SessionId) {
  */
 export async function ownChanges(asOwner: boolean) {
   const { ctx, service, resolve } = await schedule()
-  const agent = agentFor(ctx, 'sch-5')
+  const agent = await agentFor(ctx, 'sch-5')
   resolve.mockResolvedValue({ agent } as never)
   // The session is live while the plugin changes its plans, as Asuna's sessions are.
   const live = ctx.agents.get.bind(ctx.agents)
@@ -133,7 +133,7 @@ describe('SCH. Schedule', () => {
 
   it('SCH-3 a plan fires into its own session as a schedule message naming the plan and the occurrence', async () => {
     const { ctx, service, resolve } = await schedule()
-    const agent = agentFor(ctx, 'sch-3')
+    const agent = await agentFor(ctx, 'sch-3')
     resolve.mockResolvedValue({ agent } as never)
     const plan = await service.create({
       title: 'soon', prompt: PROMPT, timing: { kind: 'after', after_seconds: 1 }, ...forSession(agent.session.id),
