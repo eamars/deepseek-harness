@@ -212,13 +212,7 @@ export class SessionProjectionCache extends Service {
    * @returns resolution after durability and event emission.
    */
   async write(session: Session): Promise<void> {
-    const snapshot = session.readonlyView().getStates()
-    const rows: Record<string, { ver: number; seq: SessionSeqCursor; val: unknown }> = {}
-    for (const [key, meta] of Object.entries(snapshot.meta)) {
-      // A state registered without a persisted form has no row.
-      if (meta.stateVersion === undefined) continue
-      rows[key] = { ver: meta.stateVersion, seq: meta.seq, val: structuredClone(snapshot.states[key]) }
-    }
+    const rows = rowsOf(session.readonlyView())
     this.markClean(session)
     // Durability barrier: the checkpoint cut was taken above, so flushing
     // AFTER it guarantees every event inside the cut is durably logged
@@ -233,6 +227,24 @@ export class SessionProjectionCache extends Service {
       identityOf(session.header, session.inheritedEventCount),
       rows,
     )
+  }
+
+  /**
+   * Durably checkpoint Session data that no live Session holds, such as a log
+   * a plugin appended to while its Agent was not loaded: the same rows
+   * {@link write} takes from a live Session, cut from `data`'s states at its
+   * last event, and nothing appended to its log. The caller makes the events
+   * durable first (`data.flush()` for write-mode data; read-mode data already
+   * is), so the row is never ahead of the stored log.
+   * @param data - opened data of a Session that is not loaded.
+   * @returns resolution after durability and event emission.
+   * @throws when a live Session holds this id: its own write path owns its checkpoint.
+   */
+  async writeData(data: ReadonlySessionData): Promise<void> {
+    if (this.ctx.sessions.get(data.header.id) !== undefined) {
+      throw new Error(`session projection cache: "${data.header.id}" is loaded; checkpoint the live Session with write()`)
+    }
+    await this.put(data.header.id, identityOf(data.header, data.inheritedEventCount), rowsOf(data))
   }
 
   // --- write-behind (throttle + mandatory points) ---
@@ -338,6 +350,18 @@ function lifecycleIdentityOf(header: SessionHeader): LifecycleIdentity {
     ...header.cwd === undefined ? {} : { cwd: header.cwd },
     isSeeded: header.isSeeded,
   }
+}
+
+/** One stored row per state with a persisted form, each `val` a detached structured clone of the state. */
+function rowsOf(data: ReadonlySessionData): Record<string, { ver: number; seq: SessionSeqCursor; val: unknown }> {
+  const snapshot = data.getStates()
+  const rows: Record<string, { ver: number; seq: SessionSeqCursor; val: unknown }> = {}
+  for (const [key, meta] of Object.entries(snapshot.meta)) {
+    // A state registered without a persisted form has no row.
+    if (meta.stateVersion === undefined) continue
+    rows[key] = { ver: meta.stateVersion, seq: meta.seq, val: structuredClone(snapshot.states[key]) }
+  }
+  return rows
 }
 
 /** Project a header and its exact inherited cut onto the complete fold identity. */
