@@ -233,16 +233,25 @@ export class SessionProjectionCache extends Service {
    * Durably checkpoint Session data that no live Session holds, such as a log
    * a plugin appended to while its Agent was not loaded: the same rows
    * {@link write} takes from a live Session, cut from `data`'s states at its
-   * last event, and nothing appended to its log. The caller makes the events
-   * durable first (`data.flush()` for write-mode data; read-mode data already
-   * is), so the row is never ahead of the stored log.
+   * last event, and nothing appended to its log. Only stored events may be
+   * checkpointed, so the row is never ahead of the stored log: the caller
+   * flushes write-mode data first, and read-mode data that holds events its
+   * stored log lacks is refused. A read open of a log that ends in an
+   * unfinished turn holds such events, the turn's closers, in memory only; a
+   * row past them would be accepted by a later read over a log that stores
+   * other events at those positions, and those events would never be folded.
    * @param data - opened data of a Session that is not loaded.
    * @returns resolution after durability and event emission.
    * @throws when a live Session holds this id: its own write path owns its checkpoint.
+   * @throws when `data` holds events its stored log lacks (`persistedEventCount` below `seq`).
    */
   async writeData(data: ReadonlySessionData): Promise<void> {
     if (this.ctx.sessions.get(data.header.id) !== undefined) {
       throw new Error(`session projection cache: "${data.header.id}" is loaded; checkpoint the live Session with write()`)
+    }
+    if (data.persistedEventCount !== undefined && data.persistedEventCount !== data.seq) {
+      throw new Error(`session projection cache: "${data.header.id}" holds ${String(data.seq - data.persistedEventCount)} event(s) `
+        + 'its stored log lacks (the closers of an unfinished turn, added in memory by a read open); only stored events may be checkpointed')
     }
     await this.put(data.header.id, identityOf(data.header, data.inheritedEventCount), rowsOf(data))
   }
