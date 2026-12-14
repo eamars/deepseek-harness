@@ -5,9 +5,10 @@ import { Context } from '@deepseek-ai/cordis'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
-import LlmRuntime, { BlockAssembler, createUserMessage, isAgentLoopRequest, markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
+import LlmRuntime, { BlockAssembler, createUserMessage, isAgentLoopRequest, LlmError, markAgentLoopRequest, resolveRetryPolicy } from '@deepseek-ai/dsh-llm'
 import * as LlmPiAi from '@deepseek-ai/dsh-llm-pi-ai'
-import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
+import * as LlmRetry from '@deepseek-ai/dsh-llm-retry'
+import type { GenerateOptions, ResolvedRetryPolicy, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { host, MODEL, open, person, ScriptedModel, text } from './harness.ts'
 
 let ctx: Context | undefined
@@ -109,6 +110,50 @@ describe('LLM. Models', () => {
       'TRANSPORT', 'STREAM_CLOSED', 'ABORTED', 'CONTEXT_WINDOW_EXCEEDED', 'INVALID_REQUEST']) {
       expect(sources, code).toContain(`'${code}'`)
     }
+  })
+
+  it('LLM-4 an unreadable answer, invalid tool arguments and a content refusal reach the plugin as three codes, with DSH\'s own decision', async () => {
+    /** DSH's default retry policy with its delays cut to a millisecond, so its retries run within the spec. */
+    class FastRetries extends ScriptedModel {
+      override providerRetryPolicy(): ResolvedRetryPolicy {
+        return resolveRetryPolicy({ mode: 'normal', maxRetries: 2, backoff: { initialDelayMs: 1, maxDelayMs: 1, jitterRatio: 0 } }, 'llm-4')
+      }
+    }
+    const seen: Record<string, { heard: string[]; requests: number }> = {}
+    for (const code of ['MALFORMED_RESPONSE', 'INVALID_TOOL_ARGUMENTS', 'CONTENT_REFUSED'] as const) {
+      const model = new FastRetries(Array.from({ length: 4 }, () => () => { throw new LlmError(code, code) }))
+      const run = await host(model)
+      ctx = run.ctx
+      // The base bundle mounts DSH's retry policy as this plugin.
+      await ctx.plugin(LlmRetry, {})
+      const heard: string[] = []
+      // As Asuna listens: in the Agent's own scope, asking DSH first.
+      const agent = await open(ctx, `llm-4-${code.toLowerCase()}`, (scope) => {
+        scope.on('agent/request-error', async ({ failure }, next) => {
+          const own = await next()
+          heard.push(`${failure.code}:${own?.kind ?? 'none'}`)
+          return own
+        })
+      })
+      agent.followup(person('go'))
+      await agent.whenIdle()
+      seen[code] = { heard, requests: model.requests.length }
+      await ctx.fiber.dispose()
+      ctx = undefined
+    }
+    // An unreadable answer and a refusal reach the plugin on their first failure, DSH retrying neither.
+    expect(seen['MALFORMED_RESPONSE']).toEqual({ heard: ['MALFORMED_RESPONSE:none'], requests: 1 })
+    expect(seen['CONTENT_REFUSED']).toEqual({ heard: ['CONTENT_REFUSED:none'], requests: 1 })
+    // Invalid tool arguments are DSH's to retry: the plugin hears them once, after DSH's last retry, and DSH says stop.
+    expect(seen['INVALID_TOOL_ARGUMENTS']).toEqual({ heard: ['INVALID_TOOL_ARGUMENTS:none'], requests: 3 })
+  })
+
+  it('LLM-4 both model adapters Asuna uses report invalid tool arguments by their own code', () => {
+    const at = (pkg: string) => readdirSync(fileURLToPath(new URL(`../../packages/llm/${pkg}/src/`, import.meta.url)), { recursive: true, encoding: 'utf8' })
+      .filter(file => file.endsWith('.ts'))
+      .map(file => readFileSync(fileURLToPath(new URL(`../../packages/llm/${pkg}/src/${file}`, import.meta.url)), 'utf8')).join('\n')
+    expect(at('llm-deepseek')).toContain('INVALID_TOOL_ARGUMENTS')
+    expect(at('llm-pi-ai')).toContain('INVALID_TOOL_ARGUMENTS')
   })
 })
 
