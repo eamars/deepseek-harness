@@ -1,7 +1,9 @@
 /** SES: sessions opened on chosen ids, cold access to their logs, plugin records and the event vocabulary (README.md, SES). */
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
-import { buildForkSeed, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
+import { checkSessionLog, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
+import { ArraySessionData } from '@deepseek-ai/dsh-session-data'
+import { Session } from '@deepseek-ai/dsh-session-store'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
 import { host, MODEL, open, person, scratch, ScriptedModel, text, textTool, toolCall } from './harness.ts'
@@ -166,25 +168,22 @@ describe('SES. Sessions', () => {
 })
 
 describe('SES. Fork seeds', () => {
-  it('SES-10 a fork seed is built from a session\'s events at a boundary and opens a new agent', async () => {
-    const run = await persisted(new ScriptedModel([text('one'), text('two'), text('in the fork')]))
+  it('SES-10 an unstored session built from a list of events with the store\'s message interpreters reads the same request header and messages', async () => {
+    const run = await persisted(new ScriptedModel([text('one'), text('two')]))
     const agent = await open(run.ctx, 'ses-10')
     for (const words of ['first turn', 'second turn']) {
       agent.followup(person(words))
       await agent.whenIdle()
     }
     const events = agent.session.snapshotEvents()
-    const boundary = events.filter(event => event.type === 'turn/end')[0]!.seq
-    const seed = buildForkSeed(events, boundary)
-    expect(seed.length).toBeGreaterThan(0)
-    expect(seed.slice(0, boundary + 1)).toEqual(events.slice(0, boundary + 1))
-    expect(seed.some(event => event.type === 'session/end-seed')).toBe(true)
-    const fork = await run.ctx.agents.create({ sessionId: SessionId('ses-10-fork'), seed, inheritedEventCount: SessionLogOffset(boundary + 1),
-      meta: { parentSession: SessionId('ses-10'), isSeeded: true }, agentOptions: { ...MODEL } })
-    fork.agent.followup(person('in the fork now'))
-    await fork.agent.whenIdle()
-    const wire = sent(run.model.requests.at(-1)!)
-    expect(wire).toContain('first turn')
-    expect(wire).not.toContain('second turn')
+    const log = checkSessionLog(agent.session.id, structuredClone(agent.session.header), events, SessionLogOffset(0), 'snapshot')
+    const copy = Session.fromData(new ArraySessionData(log, run.ctx.sessionData), {
+      mode: 'create', projections: run.ctx.sessions.messageProjections,
+    })
+    expect(copy.requestHeader()).toBeDefined()
+    expect(copy.requestHeader()).toEqual(agent.session.requestHeader())
+    expect(copy.deriveMessages()).toEqual(agent.session.deriveMessages())
+    expect(JSON.stringify(copy.deriveMessages())).toContain('second turn')
+    expect(await run.ctx.sessionPersistence.stat(SessionId('ses-10-copy'))).toBeUndefined()
   })
 })
