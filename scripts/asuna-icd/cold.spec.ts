@@ -193,6 +193,32 @@ describe('SES. Cold sessions', () => {
     await live.dispose()
   })
 
+  it('SES-4 a log that ends in an unfinished turn is refused for a checkpoint from read-mode data, and no stored row passes the stored log', async () => {
+    const run = await coldHost(new ScriptedModel([text('hello')]))
+    await storedConversation('ses-4-unfinished')
+    // What a Host stopped mid-turn leaves: a turn started and never ended.
+    const cold = await run.ctx.sessionPersistence.open(SessionId('ses-4-unfinished'), 'write')
+    try {
+      const { events } = await cold.read()
+      await cold.append([{ type: 'turn/start', data: { turn: 2 }, seq: SessionSeq(events.length), time: Date.now() } as never])
+      await cold.flush()
+    } finally {
+      await cold.close()
+    }
+    const stored = await storedEvents('ses-4-unfinished')
+
+    const data = await run.ctx.sessionData.open(SessionId('ses-4-unfinished'), { mode: 'read' })
+    // The read open closes the turn in memory only.
+    expect(data.persistedEventCount).toBe(stored.length)
+    expect(data.seq).toBeGreaterThan(stored.length)
+    await expect(run.ctx.sessionProjectionCache.writeData(data)).rejects.toThrow(/its stored log lacks/)
+
+    const header = (await run.ctx.sessionPersistence.stat(SessionId('ses-4-unfinished')))!.header
+    const rows = Object.values(run.ctx.sessionProjectionCache.checkpointRowsForHeader(header) ?? {}) as { seq: number }[]
+    for (const row of rows) expect(row.seq).toBeLessThan(stored.length)
+    expect(await storedEvents('ses-4-unfinished')).toEqual(stored)
+  })
+
   it('SES-13 without loading it, a stored session is checked as a resume checks it: a readable one opens, a broken one is refused by both', async () => {
     const run = await coldHost(new ScriptedModel([text('hello')]))
     await storedConversation('ses-13')
