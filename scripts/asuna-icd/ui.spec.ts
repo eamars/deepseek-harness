@@ -78,4 +78,13 @@ describe('UI. Web UI (source checks)', () => {
     for (const prop of ['toolName', 'phase', 'argsRaw', 'isError', 'useDisclosure']) expect(client, prop).toContain(prop)
     for (const prop of ['useTurnData', 'renderSlot', 'SessionProvider']) expect(client, prop).toContain(prop)
   })
+
+  it('UI-12 DSH\'s message ratings are two Web rows a profile can disable by id, and no other client lists ratings', () => {
+    const web = readFileSync(join(ROOT, 'packages', 'bundle', 'web-app', 'cordis.patch.yml'), 'utf8')
+    expect(web).toMatch(/id: message-feedback\s+name: '@deepseek-ai\/dsh-message-feedback'/)
+    expect(web).toMatch(/id: ui-message-feedback\s+name: '@deepseek-ai\/dsh-client-ui-message-feedback'/)
+    // Listing a stored conversation's ratings resumes it; only the ratings row's client asks for them.
+    const callers = CLIENT.filter(pkg => pkg !== 'client/ui-message-feedback' && /remote\.messageFeedback|messageFeedback\/list/.test(sources(pkg)))
+    expect(callers).toEqual([])
+  })
 })
