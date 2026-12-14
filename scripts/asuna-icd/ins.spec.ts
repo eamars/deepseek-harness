@@ -40,7 +40,8 @@ describe('INS. Install and composition (source checks)', () => {
 
   it('INS-4 the shipped profile rows Asuna disables, configures or reads keep their ids and keys', () => {
     const base = read('packages/bundle/base/cordis.patch.yml') + read('packages/bundle/web-app/cordis.patch.yml')
-    for (const id of ['session-persistence-jsonl', 'web', 'agent-preset-registry', 'agent-default-model', 'session-title-llm']) {
+    for (const id of ['session-persistence-jsonl', 'web', 'agent-preset-registry', 'agent-default-model', 'session-title-llm',
+      'entry-customization', 'message-feedback', 'ui-message-feedback']) {
       expect(base, id).toMatch(new RegExp(`id: ${id}\\b`))
     }
     // 0.2.2-rc.4: the base no longer sets searchProvider; a profile still may (the web seam's Config).
