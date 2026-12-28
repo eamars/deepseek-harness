@@ -39,7 +39,9 @@ class TextAdapter extends LlmAdapter {
   }
 }
 
-function service<T extends BasicCompactionEngine>(Engine: new (ctx: Context, config: { auto: boolean }) => T): { ctx: Context; engine: T } {
+function service<T extends BasicCompactionEngine>(
+  Engine: new (ctx: Context, config: { auto: boolean; retainTail: boolean }) => T,
+): { ctx: Context; engine: T } {
   const ctx = new Context()
   void new LlmRuntime(ctx)
   new PersistedSessionDataService(ctx)
@@ -48,7 +50,7 @@ function service<T extends BasicCompactionEngine>(Engine: new (ctx: Context, con
   void new TokenMeter(ctx)
   ctx.llm.registerAdapter([MODEL], new TextAdapter())
   ctx.sessions.flush = () => Promise.resolve(false)
-  return { ctx, engine: new Engine(ctx, { auto: false }) }
+  return { ctx, engine: new Engine(ctx, { auto: false, retainTail: true }) }
 }
 
 function idleAgent(session: Session): Agent {

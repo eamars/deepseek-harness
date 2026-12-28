@@ -69,12 +69,17 @@ let sessions = 0
 
 interface ThreeTurns { session: Session; turn3: { user: SessionSeq; call: SessionSeq; result: SessionSeq; answer: SessionSeq } }
 
-async function threeTurns(ctx: Context): Promise<ThreeTurns> {
-  const session = await createDetachedSession(ctx, { id: SessionId(`keep-from-${++sessions}`) })
-  const user = (turn: number): SessionSeq => session.append('user/message', createUserMessage({
+/** One person's message of `turn`, appended to the surface. */
+function say(session: Session, turn: number): SessionSeq {
+  return session.append('user/message', createUserMessage({
     content: [{ type: 'text', text: `${PROMPT} ${turn}` }],
     source: { kind: 'user' },
   }), { surfaceOp: 'append' }).seq
+}
+
+async function threeTurns(ctx: Context): Promise<ThreeTurns> {
+  const session = await createDetachedSession(ctx, { id: SessionId(`keep-from-${++sessions}`) })
+  const user = (turn: number): SessionSeq => say(session, turn)
   const answer = (turn: number, step: number, content: Parameters<typeof createAssistantMessage>[0]['content']): SessionSeq =>
     session.append('assistant/message', {
       stream: [],
@@ -138,7 +143,7 @@ describe('compactNow keepFrom', () => {
     const { ctx } = service()
     const { session, turn3 } = await threeTurns(ctx)
 
-    const range = selectCompactableRange(session, ctx.tokenMeter.measure(session), 0, turn3.result)
+    const range = selectCompactableRange(session, ctx.tokenMeter.measure(session), 0, true, turn3.result)
 
     expect(range).not.toBeNull()
     expect(keptTail(session, range!.end)).toEqual([turn3.call, turn3.result, turn3.answer])
@@ -165,19 +170,38 @@ describe('compactNow keepFrom', () => {
     expect(session.snapshotEvents()).toHaveLength(before)
   })
 
-  it('without keepFrom selects exactly the fixed 0-token tail, as before', async () => {
+  it('cuts exactly at keepFrom when the node before it is input no reply answered', async () => {
+    const { ctx, compact } = service()
+    const { session, turn3 } = await threeTurns(ctx)
+    session.append('turn/start', { turn: 4 })
+    const unanswered = say(session, 4)
+    session.append('turn/end', { turn: 4, reason: { kind: 'completed' } })
+    session.append('turn/start', { turn: 5 })
+    const last = say(session, 5)
+    session.append('turn/end', { turn: 5, reason: { kind: 'completed' } })
+
+    const result = await compact.compactNow(idleAgent(session), SIGNAL, undefined, { keepFrom: last })
+
+    expect(result?.shadowedSeqs).toEqual(expect.arrayContaining([turn3.answer, unanswered]))
+    expect(session.surface.nodes).toHaveLength(2)
+    expect(session.surface.nodes.at(-1)).toBe(last)
+  })
+
+  it('without keepFrom replaces the whole answered history, as DSH does', async () => {
     const { ctx, compact } = service()
     const plain = await threeTurns(ctx)
     const withEmptyOptions = await threeTurns(ctx)
-    const expected = selectCompactableRange(plain.session, ctx.tokenMeter.measure(plain.session), 0)
+    const expected = selectCompactableRange(plain.session, ctx.tokenMeter.measure(plain.session), 0, true)
 
     const a = await compact.compactNow(idleAgent(plain.session), SIGNAL)
     const b = await compact.compactNow(idleAgent(withEmptyOptions.session), SIGNAL, undefined, {})
 
     expect(expected).not.toBeNull()
-    expect(a?.shadowedRange).toEqual(expected)
-    expect(b?.shadowedRange).toEqual(expected)
-    expect(plain.session.surface.nodes.slice(-1)).toEqual([plain.turn3.answer])
-    expect(withEmptyOptions.session.surface.nodes.slice(-1)).toEqual([withEmptyOptions.turn3.answer])
+    const { start, end } = expected!
+    expect(a?.shadowedRange).toEqual({ start, end })
+    expect(b?.shadowedRange).toEqual({ start, end })
+    expect(end).toBe(plain.turn3.answer)
+    expect(plain.session.surface.nodes).toHaveLength(1)
+    expect(withEmptyOptions.session.surface.nodes).toHaveLength(1)
   })
 })
