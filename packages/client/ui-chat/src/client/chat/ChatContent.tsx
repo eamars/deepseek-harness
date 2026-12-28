@@ -1,7 +1,10 @@
 /** Reusable native Chat occurrences over the current authorized Session binding. */
 import { useCallback, useEffect, useMemo } from 'react'
 import { MarkdownDelegateProvider, type MarkdownMenuTarget } from '@deepseek-ai/dsh-client-ui-primitives/client'
-import { fileMediaUrl, resolveWorkspacePath, sessionFileAddress } from '@deepseek-ai/dsh-util-workspace-path'
+import {
+  fileMediaUrl, resolveWorkingDirectory, resolveWorkspacePath, sessionFileAddress,
+} from '@deepseek-ai/dsh-util-workspace-path'
+import type {} from '@deepseek-ai/dsh-working-directory/types'
 import type { NodeKey, RenderEntry } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { ChatContentProps, ChatEntryProps, ChatFlowHookContext } from '../contract/slots.ts'
 import { ChatView } from './ChatView.tsx'
@@ -29,33 +32,39 @@ export function ChatContent(props: ChatContentProps) {
 }
 
 function ChatFragment(props: ChatContentProps & { variant: 'fragment' }) {
-  const { useChat, useSession, renderSlot, loadImage, openFile, openExternalLink, resolveFilePath, useContextMenu,
+  const { useChat, useSession, useProjection, renderSlot, loadImage, openFile, openExternalLink, resolveFilePath, useContextMenu,
     fileDrag, sessionId, forkAt, loadOlder, loadThrough, after, through, kinds, t } = props
   // The same message menus as the main Chat: one target spelling for files, links and images.
   const { getTriggerProps } = useContextMenu()
+  const execHost = useProjection('workingDirectoryHost') ?? undefined
+  const hostId = execHost?.id
   const getMarkdownTriggerProps = useCallback((target: MarkdownMenuTarget) => getTriggerProps(() => {
+    const hostField = hostId === undefined ? {} : { hostId }
     switch (target.kind) {
-      case 'file': return { kind: 'file', value: { sessionId, path: resolveFilePath(target.path),
+      case 'file': return { kind: 'file', value: { sessionId, path: resolveFilePath(target.path), ...hostField,
         ...(target.line === undefined ? {} : { line: target.line }) } }
       case 'url': return { kind: 'url', value: { sessionId, url: target.url } }
-      case 'image': return { kind: 'image', value: { sessionId, url: target.url,
+      case 'image': return { kind: 'image', value: { sessionId, url: target.url, ...hostField,
         ...(target.name === undefined ? {} : { name: target.name }),
         ...(target.mediaType === undefined ? {} : { mediaType: target.mediaType }),
         ...(target.path === undefined ? {} : { path: resolveFilePath(target.path) }) } }
     }
-  }), [getTriggerProps, resolveFilePath, sessionId])
+  }), [getTriggerProps, hostId, resolveFilePath, sessionId])
   const order = useChat(s => s.order)
   const nodeStore = useChat(s => s.nodes)
-  const cwd = props.useSessions(s => s.byId[props.sessionId]?.cwd)
+  const cwd = useSession(s => s.cwd)
+  const projectedCwd = useProjection('workingDirectory')
+  // The directory the Session works in now, as the main Chat resolves a relative image target.
+  const directory = execHost?.cwd ?? resolveWorkingDirectory(projectedCwd, cwd)
   const fileImages = useMemo(() => ({
     fileDrag,
-    resolve: (path: string) => fileMediaUrl(document.baseURI, resolveWorkspacePath(cwd, path)),
-    resourceAddress: (path: string) => sessionFileAddress(sessionId, resolveWorkspacePath(cwd, path)),
+    resolve: (path: string) => fileMediaUrl(document.baseURI, resolveWorkspacePath(directory, path)),
+    resourceAddress: (path: string) => sessionFileAddress(sessionId, resolveWorkspacePath(directory, path), hostId),
     labels: {
       open: t('image.open'), loading: t('image.loading'), failed: t('image.failed'),
       dialog: t('image.dialog'), close: t('image.close'),
     },
-  }), [cwd, t, fileDrag, sessionId])
+  }), [directory, hostId, t, fileDrag, sessionId])
   const hasMore = useSession(s => s.hasMore)
   const loadingOlder = useSession(s => s.loadingOlder)
   const openError = useSession(s => s.openError)
