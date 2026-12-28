@@ -21,12 +21,12 @@ type Summarize = BasicCompactionEngine['summarize']
 const sent = (options: GenerateOptions): string => JSON.stringify(options.messages)
 const OLD = 'older words '.repeat(80)
 
-/** The engine with its summary replaced, as Asuna's RoleCompactionEngine replaces it. */
+/** The engine with its summary replaced and a tail kept as messages, as Asuna's RoleCompactionEngine is configured. */
 function engine(target: Context, summarize: (...args: Parameters<Summarize>) => ReturnType<Summarize>): BasicCompactionEngine {
   class Own extends BasicCompactionEngine {
     override summarize(...args: Parameters<Summarize>): ReturnType<Summarize> { return summarize(...args) }
   }
-  return new Own(target, { auto: false })
+  return new Own(target, { auto: false, retainTail: true })
 }
 
 /** Three closed turns; the last one has its own words. */
@@ -85,7 +85,7 @@ describe('CMP. Compaction', () => {
     ctx = run.ctx
     await ctx.plugin(TokenMeter)
     expect(() => new BasicCompactionEngine(ctx!, {
-      auto: false, thresholdRatio: 0.8, headroomTokens: 8_000, maxTokens: 4_000, retainRatio: 0.2,
+      auto: false, thresholdRatio: 0.8, headroomTokens: 8_000, maxTokens: 4_000, retainTail: true, retainRatio: 0.2,
       modelPolicies: [{ provider: 'scripted', model: 'scripted', thresholdRatio: 0.7, headroomTokens: 4_000 }],
     })).not.toThrow()
     const agent = await open(ctx, 'cmp-1')
@@ -185,11 +185,16 @@ describe('CMP. Pressure', () => {
         return Promise.resolve({ summary: [{ type: 'text', text: 'OWN CHECKPOINT' }], provider: 'scripted', model: 'scripted' })
       }
     }
-    await ctx.plugin(Own, { auto: true, thresholdRatio: 0.5, headroomTokens: 1, maxTokens: 64, retainTokens: Math.floor(0.6 * estimated) })
+    await ctx.plugin(Own, { auto: true, thresholdRatio: 0.5, headroomTokens: 1, maxTokens: 64, retainTail: true,
+      retainTokens: Math.floor(0.6 * estimated) })
     agent.followup(person('turn four'))
     await agent.whenIdle()
     expect(summaries).toBe(1)
     expect(provider.at(-1)).toBeLessThan(threshold)
+    // There is a tail: the newest turn before this one is still its own messages, and the oldest is not.
+    const next = sent(run.model.requests.at(-1)!)
+    expect(next).toContain('turn three')
+    expect(next).not.toContain('turn one')
   })
 })
 
@@ -203,7 +208,7 @@ describe('CMP. Checkpoint frame', () => {
         return frame === undefined ? super.frameCheckpoint(summary) : frame(summary)
       }
     }
-    return new Own(target, { auto: false })
+    return new Own(target, { auto: false, retainTail: true })
   }
   const compactLastTurnKept = async (compaction: BasicCompactionEngine, agent: Agent) =>
     compaction.compactNow(agent, new AbortController().signal, undefined, { keepFrom: userSeqs(agent)[2]! })

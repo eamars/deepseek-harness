@@ -161,9 +161,10 @@ describe('TRN. Inbox and turns', () => {
     ctx = run.ctx
     const agent = await open(ctx, 'trn-5')
     const codes: string[] = []
-    ctx.on('agent/request-error', async ({ agent: subject, failure }, next) => {
-      if (subject !== agent) return next()
-      codes.push(failure.code)
+    // Heard after every request, a successful one too: only a failed one is this listener's.
+    ctx.on('agent/request-finish', async ({ agent: subject, reason }, next) => {
+      if (subject !== agent || (reason.kind !== 'error' && reason.kind !== 'aborted')) return next()
+      codes.push(reason.failure.code)
       await next()
       return { kind: 'retry' }
     })

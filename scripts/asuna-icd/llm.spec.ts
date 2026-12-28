@@ -129,9 +129,9 @@ describe('LLM. Models', () => {
       const heard: string[] = []
       // As Asuna listens: in the Agent's own scope, asking DSH first.
       const agent = await open(ctx, `llm-4-${code.toLowerCase()}`, (scope) => {
-        scope.on('agent/request-error', async ({ failure }, next) => {
+        scope.on('agent/request-finish', async ({ reason }, next) => {
           const own = await next()
-          heard.push(`${failure.code}:${own?.kind ?? 'none'}`)
+          if (reason.kind === 'error' || reason.kind === 'aborted') heard.push(`${reason.failure.code}:${own?.kind ?? 'none'}`)
           return own
         })
       })

@@ -39,7 +39,7 @@ afterEach(async () => {
 const sent = (options: GenerateOptions): string => JSON.stringify({ system: options.system, messages: options.messages })
 const titleData = (title: string) => ({ title, source: { kind: 'user' as const }, messageSeqs: [] })
 
-/** What passed through the wrapping persistence, per session: handle appends, a fork's history handed to create, and live events. */
+/** What passed through the wrapping persistence, per session: handle appends, a fork's own events handed to create, and live events. */
 interface Seen { appended: Map<string, SessionEvent[]>; created: Map<string, SessionEvent[]>; published: Map<string, SessionEvent[]> }
 
 const record = (into: Map<string, SessionEvent[]>, id: string, events: readonly SessionEvent[]) => {
@@ -75,7 +75,7 @@ async function wrappedPersistence(root: string, seen: Seen): Promise<void> {
   }
   class Wrapped extends SessionPersistence {
     override async create(header: SessionHeader, options?: SessionPersistenceCreateOptions): Promise<SessionHandle> {
-      record(seen.created, header.id, options?.parentSource?.events ?? [])
+      record(seen.created, header.id, options?.parentSource?.continuation ?? [])
       return wrap(await backend.create(header, options))
     }
 
@@ -86,6 +86,8 @@ async function wrappedPersistence(root: string, seen: Seen): Promise<void> {
     override flush() { return backend.flush() }
     override stat(...args: Parameters<SessionPersistence['stat']>) { return backend.stat(...args) }
     override list(...args: Parameters<SessionPersistence['list']>) { return backend.list(...args) }
+    override capabilities() { return backend.capabilities() }
+    override reserveDeletion(...args: Parameters<SessionPersistence['reserveDeletion']>) { return backend.reserveDeletion(...args) }
   }
   await outer.plugin({ name: 'icd-wrapped-persistence', apply: (inner: Context) => { new Wrapped(inner) } })
 }
@@ -257,20 +259,23 @@ describe('SES. Cold sessions', () => {
       + String.raw`agent\.session\.append\('agent-preset\/selected'`))
   })
 
-  it('SES-5 every event DSH stores passes through the mounted persistence: appends, and a fork\'s history handed to create', async () => {
+  it('SES-5 every event DSH stores passes through the mounted persistence, or is a fork\'s copy of its parent\'s stored event, its ignorable mark kept', async () => {
     const seen: Seen = { appended: new Map(), created: new Map(), published: new Map() }
     const run = await coldHost(new ScriptedModel([text('hello')]), seen)
-    await storedConversation('ses-5-parent')
+    const own = (await storedConversation('ses-5-parent')).length
+    const cold = await run.ctx.sessionPersistence.open(SessionId('ses-5-parent'), 'write')
+    await cold.append([{ type: 'asuna/stage', data: { stage: 'icd' }, ignorable: true, seq: own, time: Date.now() } as never])
+    await cold.close()
     const seededFrom = await storedEvents('ses-5-parent')
     const seededSeed = seededFrom.slice(0, seededFrom.findLastIndex(event => event.type === 'turn/end') + 1)
-    const seeded = await run.ctx.agents.create({ sessionId: SessionId('ses-5-seeded'), meta: { isSeeded: true }, seed: seededSeed,
-      inheritedEventCount: SessionLogOffset(seededSeed.length), agentOptions: { ...MODEL } })
+    const seededData = await run.ctx.sessionData.create(SessionId('ses-5-seeded'), { isSeeded: true }, { seed: seededSeed,
+      inheritedEventCount: SessionLogOffset(seededSeed.length) })
+    const seeded = await run.ctx.agents.createFromData(seededData, { agentOptions: { ...MODEL } })
     await run.ctx.sessions.flush(seeded.agent.session)
     await seeded.dispose()
 
     const parent = await run.ctx.sessionData.open(SessionId('ses-5-parent'), { mode: 'read' })
-    const turnEnd = seededFrom.findLast(event => event.type === 'turn/end')!
-    const fork = await parent.fork(SessionId('ses-5-fork'), { at: turnEnd.seq })
+    const fork = await parent.fork(SessionId('ses-5-fork'), { at: SessionSeq(own) })
     await fork.flush()
     await fork.close()
 
@@ -279,8 +284,12 @@ describe('SES. Cold sessions', () => {
       const passed = new Set([...seen.appended.get(id) ?? [], ...seen.created.get(id) ?? [], ...seen.published.get(id) ?? []].map(key))
       const stored = await storedEvents(id)
       expect(stored.length, id).toBeGreaterThan(0)
-      expect(stored.filter(event => !passed.has(key(event))).map(key), id).toEqual([])
+      // A fork's inherited events are copied by the backend from the parent's stored log.
+      const inherited = id === 'ses-5-fork' ? own + 1 : 0
+      expect(stored.slice(0, inherited)).toEqual(seededFrom.slice(0, inherited))
+      expect(stored.slice(inherited).filter(event => !passed.has(key(event))).map(key), id).toEqual([])
     }
+    expect((await storedEvents('ses-5-fork'))[own]).toMatchObject({ type: 'asuna/stage', ignorable: true })
     expect(seen.created.get('ses-5-fork')?.length).toBeGreaterThan(0)
   })
 })
